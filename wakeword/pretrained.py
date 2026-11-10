@@ -6,6 +6,8 @@ frame models, so the decoder, verifier, livesim and the page work unchanged."""
 from __future__ import annotations
 
 import os
+import threading
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +17,9 @@ from .features import n_frames
 
 WIN_MEL, EMB = 76, 96
 _SESS = {}
+_EMB_CACHE: "OrderedDict[int, np.ndarray]" = OrderedDict()   # window embeddings, least recently used dropped first
+_EMB_CACHE_MAX = 20000                                    # about 8 MB
+_EMB_LOCK = threading.Lock()
 URL = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/{}.onnx"
 
 
@@ -56,11 +61,31 @@ def embed(x: np.ndarray, stride: int = 4) -> np.ndarray:
         return np.zeros((0, EMB), np.float32)
     starts = np.arange(0, T - WIN_MEL + 1, stride)
     w = np.stack([m[s:s + WIN_MEL] for s in starts])[..., None]
-    out = []
-    s = _sess("embedding_model")
-    for i in range(0, len(w), 256):
-        out.append(np.squeeze(s.run(None, {"input_1": w[i:i + 256]}), axis=(1, 2)) if False else s.run(None, {"input_1": w[i:i + 256]})[0].reshape(-1, EMB))
-    return np.concatenate(out).astype(np.float32)
+    # The live page sends the last few seconds of audio every 0.7 s, so most 76-frame windows are identical to ones
+    # computed on the previous check. Each window's embedding is cached under the exact bytes of its mel input; only
+    # windows never seen before are computed, so the output is bit-for-bit the same as without the cache.
+    keys = [hash(wi.tobytes()) for wi in w]
+    out = np.empty((len(w), EMB), np.float32)
+    todo = []
+    with _EMB_LOCK:
+        for i, k in enumerate(keys):
+            e = _EMB_CACHE.get(k)
+            if e is None:
+                todo.append(i)
+            else:
+                out[i] = e
+                _EMB_CACHE.move_to_end(k)
+    if todo:
+        s = _sess("embedding_model")
+        for j in range(0, len(todo), 32):        # batches of 32 windows: same output as larger batches, less memory
+            idx = todo[j:j + 32]
+            out[idx] = s.run(None, {"input_1": w[idx]})[0].reshape(-1, EMB)
+        with _EMB_LOCK:
+            for i in todo:
+                _EMB_CACHE[keys[i]] = out[i].copy()
+            while len(_EMB_CACHE) > _EMB_CACHE_MAX:
+                _EMB_CACHE.popitem(last=False)
+    return out
 
 
 def centers(n_emb: int, stride: int = 4):

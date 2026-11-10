@@ -115,6 +115,7 @@ class WakeWordDetector:
     def __init__(self, model, verifier: Verifier | None = None):
         self.model = model
         self.verifier = verifier
+        self.long_verifier = None        # optional second verifier for long combined stutters (models/verifier_long.json)
         self.meta = {}
 
     @classmethod
@@ -126,6 +127,9 @@ class WakeWordDetector:
         vp = model_dir / "verifier.json"
         ver = Verifier.from_json(json.loads(vp.read_text(encoding="utf-8"))) if vp.exists() else None
         det = cls(model, ver)
+        lp_ = model_dir / "verifier_long.json"
+        if lp_.exists() and ver is not None:
+            det.long_verifier = Verifier.from_json(json.loads(lp_.read_text(encoding="utf-8")))
         det.meta = meta
         return det
 
@@ -145,7 +149,12 @@ class WakeWordDetector:
         if f is None:
             return 0.0
         if self.verifier is not None:
-            return self.verifier.score(f)
+            s = self.verifier.score(f)
+            if self.long_verifier is not None:
+                # a long attempt with several stutters is accepted when EITHER verifier reaches its own threshold; the
+                # second score is shifted so that it crosses the main threshold exactly when it crosses its own
+                s = max(s, self.long_verifier.score(f) - (self.long_verifier.threshold - self.verifier.threshold))
+            return s
         return float(np.exp(-2.5 * f[0]))               # bootstrap fall-back (before a verifier is fitted)
 
     def score_wave(self, x: np.ndarray) -> float:
@@ -218,7 +227,12 @@ class WakeWordDetector:
         events.sort(key=lambda d: d["start"])
         base["events"] = events
         base["disfluent"] = bool(events)
-        base["heard_text"] = _heard_text(units)
+        # The decoder always finds its best Hey-Goo-gle path, even in other speech. The heard text and the stutter events
+        # describe that path, so they are only reported when the attempt is close to the wake word (detected or soft).
+        if detected or base["soft"]:
+            base["heard_text"] = _heard_text(units)
+        else:
+            base["events"], base["disfluent"] = [], False
         if detected:
             base["fluent_output"] = KEYWORD_TEXT
             if repair:

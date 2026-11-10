@@ -42,7 +42,9 @@ the score, the threshold and the stutter events that were found.
    attempt. The decoded path also records where the blocks, repetitions and prolongations were.
 4. The phrase must pass a unit gate: "Hey", "Goo" and "gle" each have to be clearly heard somewhere on the path.
 5. A gradient-boosted tree verifier scores the decoded path from 25 features, such as how well each unit
-   matched, how long the gaps were and how many restarts there were.
+   matched, how long the gaps were and how many restarts there were. A second verifier of the same kind, trained
+   with extra examples of long attempts that mix repetitions, prolongations and blocks, also scores the path. The
+   phrase passes if either verifier reaches its own threshold (0.91 for the main one, 0.96 for the second).
 6. The live rule accepts the phrase only when the score reaches 0.91, the same phrase is found again on the next
    check, and the speaker has paused for 0.3 seconds. The speaker is therefore not cut off in the middle of a
    block.
@@ -90,6 +92,25 @@ chosen operating points. The two grammar-only variants never reach the false-acc
 
 Further details, including results by noise level and the stress tests, are in
 [models/RELIABILITY_v17.md](models/RELIABILITY_v17.md).
+
+### Second verifier for combined stutters
+
+The second verifier was added after v1.7. Its threshold, 0.96, was chosen by the same rule on the same calibration
+audio, where the false-accept rate stayed at 0.92 per hour. With it, every held-out result in the table above is
+unchanged (the same 2 false accepts in 4.89 hours, 28/434 near misses, 11/307 "...Google..." sentences, 2/2161
+Qualcomm clips, 18.1 per hour on the stress test, and the same recall in quiet, 10 dB and 5 dB). Replayed through
+the live rule:
+
+| Test | v1.7 | With second verifier |
+|---|---|---|
+| Fluent test clips with repetitions, prolongations and blocks combined | 26 of 52 | 35 of 52 |
+| Fluent test clips sped up 1.3 times | 6 of 13 | 6 of 13 |
+| Fluent test clips sped up 1.6 times | 4 of 13 | 4 of 13 |
+| Unseen speakers who stutter, sped up 1.3 / 1.6 times | 10 / 9 of 10 | 10 / 9 of 10 |
+
+The combined-stutter clips were made with the disfluency generator from held-out fluent recordings, not recorded
+from people who stutter. Fast fluent speech is not helped: the frame models hear a fast "Hey Google" less clearly,
+and fixing that needs the frame models to be retrained on faster speech.
 
 ## Repository layout
 
@@ -223,6 +244,7 @@ To rebuild the dataset, obtain these sources from their publishers and see `pyth
 - Only one wake phrase, "Hey Google", in English, is supported.
 - The positive training clips are partly synthetic, and the disfluency generator did not give a measurable gain
   in an earlier speaker-disjoint test.
+- Fast fluent speech (about 1.3 times normal rate or faster) is often missed.
 - The detector has not been evaluated on phones, smart speakers or far-field microphones.
 
 ## Licences and terms of use

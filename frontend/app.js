@@ -243,7 +243,7 @@ function drawTimeline(canvas, samples, rate, res) {
 }
 
 /* ------------------------------------------------------------------ detection card + decision */
-const live = { origBlob: null, fluentBlob: null };
+const live = { origBlob: null };
 /* "Sounds heard" is refreshed every 0.7 s, too fast to read. A heard text stays on screen for HEARD_HOLD_MS, and every
    new, different text is also kept in a log (newest first) so earlier attempts can be read back. */
 const HEARD_HOLD_MS = 4000, HEARD_LOG_MAX = 60;
@@ -277,8 +277,8 @@ function clearHeardLog() {
 }
 document.addEventListener("click", ev => { if (ev.target && ev.target.id === "btnClearHeard") clearHeardLog(); });
 function readout(res) {
-  const sounds = (res.units || []).filter(u => ["H", "G", "L"].includes(u.kind)).map(u => u.label).join(" · ");
-  showHeard(res.heard_text || (res.span ? sounds : ""), res.reason, res);
+  const near = res.detected || res.soft;
+  showHeard(near ? res.heard_text : "", near || !res.span ? res.reason : "Speech, but not Hey Google", res);
   $("#scoreText").textContent = num(res.score);
   $("#thrText").textContent = num(res.threshold);
   $("#tailText").textContent = res.tail_silence_s == null ? "-" : res.tail_silence_s.toFixed(1) + " s (needs " + PREFS.tail.toFixed(1) + " s)";
@@ -287,13 +287,12 @@ function readout(res) {
   $("#gaugeThr").style.left = Math.round((res.threshold || 0) * 100) + "%";
   const box = $("#eventsBox"); box.innerHTML = "";
   (res.events || []).forEach(e => box.appendChild(eventTag(e)));
-  if (!(res.events || []).length) box.textContent = res.span ? (res.detected ? "none (fluent)" : "none") : "-";
+  if (!(res.events || []).length) box.textContent = near ? (res.detected ? "none (fluent)" : "none") : "-";
 }
 async function showResult(res, blob, samples, rate) {
   readout(res);
   $("#fluentText").textContent = res.detected ? (res.fluent_output || "Hey Google") : "-";
-  live.origBlob = blob; live.fluentBlob = res.repaired_wav_b64 ? b64ToBlob(res.repaired_wav_b64, "audio/wav") : null;
-  $("#playOrig").disabled = !blob; $("#playFluent").disabled = !res.detected;
+  if (blob) { live.origBlob = blob; $("#playOrig").disabled = false; }
   if (!samples && blob) { try { const d = await decodeBlob(blob); samples = d.samples; rate = d.rate; } catch (e) { /* ignore */ } }
   drawTimeline($("#liveCanvas"), samples, rate || SR, res);
 }
@@ -325,10 +324,6 @@ function decide(res, stillListening) {
   }
 }
 $("#playOrig").addEventListener("click", () => live.origBlob && playBlob(live.origBlob));
-$("#playFluent").addEventListener("click", () => {
-  if (live.fluentBlob) playBlob(live.fluentBlob);
-  else if (window.speechSynthesis) { const u = new SpeechSynthesisUtterance("Hey Google"); u.lang = "en-US"; speechSynthesis.speak(u); }
-});
 
 /* ------------------------------------------------------------------ microphone */
 class Mic {
@@ -368,7 +363,9 @@ async function listenTick() {
   if (L.inflight || !L.mic) return;
   // while the system is speaking its own confirmation, do not analyse (the mic would hear the loudspeaker)
   if (performance.now() < (L.speakUntil || 0)) { L.chunks = []; L.len = 0; return; }   // own timer: speechSynthesis.speaking can stay true in Chrome
-  const buf = concat(L.chunks);
+  let buf = concat(L.chunks);
+  const skip = (320 - ((L.total - buf.length) % 320)) % 320;   // start on a 20 ms step of the stream: the server then reuses
+  if (skip) buf = buf.subarray(skip);                           // most of the previous check's work (same result, faster)
   if (buf.length < SR * 0.8) return;
   const recent = buf.slice(Math.max(0, buf.length - SR * 4));
   let peak = 0; for (let i = 0; i + 320 <= recent.length; i += 320) peak = Math.max(peak, rmsOf(recent.subarray(i, i + 320)));
@@ -386,8 +383,9 @@ async function listenTick() {
   stage("Checking the last " + Math.min(6, buf.length / SR).toFixed(1) + " s of audio");
   const startTime = (L.total - buf.length) / SR; const blob = encodeWav(buf, SR);
   try {
-    const res = tune(await api("/api/detect?repair=1", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: blob }));
+    const res = tune(await api("/api/detect", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: blob }));
     if (!L.mic) return;
+    live.origBlob = blob; $("#playOrig").disabled = false;   // "Play what I said" always plays the most recent audio checked
     readout(res);
     stage(!res.span ? "No wake-word pattern in this audio" : res.detected ? "Phrase found, confirming" : "Speech heard, not the wake word yet");
     const absEnd = res.span ? startTime + res.span.end : -1;
@@ -452,7 +450,7 @@ $("#btnStop").addEventListener("click", stopListening);
 /* ---- record a clip: runs until the person presses stop */
 const REC = { cap: null };
 async function analyse(blob, buf, name) {
-  const res = tune(await api("/api/detect?repair=1", { method: "POST", headers: { "Content-Type": blob.type || "application/octet-stream" }, body: blob }));
+  const res = tune(await api("/api/detect", { method: "POST", headers: { "Content-Type": blob.type || "application/octet-stream" }, body: blob }));
   await showResult(res, blob, buf || null, buf ? SR : null); decide(res, false);
 }
 $("#btnRecord").addEventListener("click", async () => {

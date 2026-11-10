@@ -55,6 +55,17 @@ class TestApi(unittest.TestCase):
             self.assertIn(k, j)
 
     @unittest.skipUnless(HAVE_MODEL, "no trained model yet")
+    def test_rejected_audio_reports_no_heard_phrase(self):
+        # the decoder always finds its best Hey-Goo-gle path; for audio that is not close to the wake word the page must
+        # not be told it 'heard' Hey Google or see stutter events
+        rng = np.random.default_rng(1)
+        x = (rng.standard_normal(3 * 16000) * 0.1).astype(np.float32)
+        j = self.c.post("/api/detect", data=audio_io.wav_bytes(x), content_type="audio/wav").get_json()
+        if not (j["detected"] or j.get("soft")):
+            self.assertEqual(j["heard_text"], "")
+            self.assertEqual(j["events"], [])
+
+    @unittest.skipUnless(HAVE_MODEL, "no trained model yet")
     def test_silence_and_noise_are_not_the_wake_word(self):
         rng = np.random.default_rng(0)
         for x in (np.zeros(SR_ := 32000, np.float32), (rng.standard_normal(SR_) * 0.05).astype(np.float32)):
